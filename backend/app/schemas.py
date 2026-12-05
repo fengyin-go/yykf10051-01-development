@@ -19,11 +19,13 @@ class ActionResult(BaseModel):
     ok: bool
     message: str
     entry: dict[str, Any] | None = None
+    data: dict[str, Any] | None = None
 
 
 class EntryPayload(BaseModel):
     values: dict[str, Any] = Field(default_factory=dict)
     remark: str | None = None
+    auto_trim: bool = False
 
 
 class ActionPayload(BaseModel):

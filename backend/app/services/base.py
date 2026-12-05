@@ -55,15 +55,19 @@ class BaseModuleService:
         ]
         if missing:
             return None, missing
-        rows = store.rows(self.MODULE)
+        entry = self.build_entry(store.rows(self.MODULE), values)
+        store.rows(self.MODULE).append(entry)
+        self.after_create(entry)
+        return entry, []
+
+    def build_entry(self, rows: list[dict[str, Any]], values: dict[str, Any]) -> dict[str, Any]:
+        """按字段配置构造一条新记录，可在跨模块事务内复用。"""
         entry = {"id": max((int(row.get("id", 0)) for row in rows), default=0) + 1}
         entry.update({field: values.get(field) for field in self.LIST_FIELDS})
         entry["status"] = self.STATUS_ORDER[0]
         entry["pending"] = True
         entry["abnormal"] = False
-        rows.append(entry)
-        self.after_create(entry)
-        return entry, []
+        return entry
 
     def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
         with store.edit(self.MODULE):

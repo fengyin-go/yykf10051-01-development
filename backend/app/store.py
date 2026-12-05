@@ -15,6 +15,10 @@ class Store:
         self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.active = ContextVar("workbench_transaction", default=None)
+        self.init_schema()
+
+    def init_schema(self):
+        """建表并写入示例集合；更换数据库文件后可再次调用。"""
         with closing(self.connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
@@ -32,18 +36,37 @@ class Store:
 
     @contextmanager
     def edit(self, module):
+        with self.edit_modules(module) as records:
+            yield records
+
+    @contextmanager
+    def edit_modules(self, *modules):
+        """跨模块事务：一次写入要同时改多个集合（如领办与待派工清单）。
+
+        事务期间各模块拿到同一份可变记录，统一在提交时落库，保证并发领办
+        的校验与写入基于同一快照，不会把同一段尚待处置桩号发两次。
+        """
+        names = list(modules)
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            snapshots = {name: self.read(db, name) for name in names}
+            token = self.active.set((db, names, snapshots))
             try:
-                yield
-                db.execute(
+                yield snapshots if len(names) != 1 else snapshots[names[0]]
+                db.executemany(
                     "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
+                    [
+                        (json.dumps(records, ensure_ascii=False), name)
+                        for name, records in snapshots.items()
+                    ],
                 )
             finally:
                 self.active.reset(token)
+
+    def ensure_collection(self, name):
+        """为没有示例数据的领域对象建空集合（施工区看板等）。"""
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT OR IGNORE INTO modules VALUES (?,?)", (name, "[]"))
 
     @staticmethod
     def read(db, module):
@@ -59,7 +82,11 @@ class Store:
         active = self.active.get()
         if active:
             db, current, records = active
-            return records if module == current else self.read(db, module)
+            if isinstance(current, str):
+                return records if module == current else self.read(db, module)
+            if module in current:
+                return records[module]
+            return self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 
@@ -69,9 +96,12 @@ class Store:
     def overview(self):
         with closing(self.connect()) as db:
             modules = []
+            # 只汇总业务模块，施工区看板等内部集合不进运营概览。
             for key, encoded in db.execute(
                 "SELECT name, records FROM modules ORDER BY name"
             ):
+                if key not in SEED_ROWS:
+                    continue
                 rows = json.loads(encoded)
                 modules.append(
                     dict(

@@ -77,3 +77,39 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 施工区交接看板
+
+路段划分下新增可交接的施工区视图（前端「施工区看板」页，后端 `app/services/workzone.py`），
+让下一班从尚需处置的桩号接着领办。核心规则：
+
+- 分段放行只改变本施工区、本方向的封闭范围；同桩号反向车道保持封闭，不跟着放行。
+- 首尾相接的放行段合并计长，交接点不形成额外工段、不重复计入待领长度。
+- 领办只发给尚待处置桩号；放行与领办在同一 SQLite 写事务（`BEGIN IMMEDIATE`）快照下
+  校验，并发提交只有一份能领到重叠桩号。
+- 严格模式下申请范围含已放行/已领办桩号时整单退回，回执给出可领与需退回范围；
+  勾选自动裁剪则只对实际仍待处置段发放领办。
+- 复查员更正放行边界覆盖到已领办桩号时，领办与对应待派工项标记「待更正」；
+  已放行的东行桩号不能再安排新的封闭作业。
+- 有效领办同步到养护方案待派工清单，已放行范围不进入派工。
+- 工长登记养护方案时实领桩号直接取自领办清单；方案确认时再次验证这些桩号仍被
+  有效领办覆盖且不含任何已放行段，否则拒绝确认。
+
+桩号区间运算（`K12+300` 解析、区间合并/扣减、长度守恒）集中在
+`app/services/roadway.py`。看板相关集合（`segment_workzone`、`segment_release`、
+`segment_claim`、`repair_dispatch`）为内部集合，不出现在运营概览的业务模块清单中。
+
+### 施工区接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/segment/workzones` | 全部施工区交接看板 |
+| POST | `/api/segment/workzones` | 新建封闭施工区（编号、方向、起止桩号） |
+| GET | `/api/segment/workzones/{id}/board` | 单个施工区看板（放行段/已领段/尚待处置段与长度） |
+| POST | `/api/segment/workzones/{id}/releases` | 登记分段放行，回执待领长度并更正冲突领办 |
+| POST | `/api/segment/workzones/{id}/claims` | 领办尚待处置桩号（`auto_trim` 控制严格/裁剪模式） |
+| GET | `/api/segment/claims` | 路段领办清单 |
+| GET | `/api/segment/dispatch` | 养护方案待派工清单 |
+| POST | `/api/segment/repairs` | 从领办清单登记养护方案（实领桩号取自领办） |
+
+领域规则的端到端用例见 `backend/tests/test_workzone.py`。
